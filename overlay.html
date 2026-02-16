@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1.0" />
+  <title>OBS Overlay</title>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="js/config.js"></script>
+  <style>
+    html,body{margin:0;background:transparent;overflow:hidden}
+    #wrap{width:1920px;height:1080px;}
+    img{width:100%;height:100%;display:block;object-fit:cover}
+  </style>
+</head>
+<body>
+  <div id="wrap"></div>
+
+  <script>
+    const supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+    const channel = new URLSearchParams(window.location.search).get("channel") || "default";
+    const wrap = document.getElementById("wrap");
+    let current = "";
+
+          async function tick(){
+            const { data, error } = await supabaseClient
+              .from("obs_channels")
+              .select("active_path, updated_at")
+              .eq("channel", channel)
+              .single();
+      if (error) return;
+
+      const next = data?.active_path || "";
+      if (!next) {
+        // nothing active -> show nothing
+        wrap.innerHTML = "";
+        current = "";
+        return;
+      }
+
+      if (next !== current) {
+                  current = next;
+                  const url = supabaseClient.storage.from("obs-images").getPublicUrl(current).data.publicUrl;
+                  wrap.innerHTML = `<img src="${url}?t=${Date.now()}" alt="">`;      }
+    }
+
+    // Initial load
+    tick();
+
+    // Supabase Realtime subscription for instant updates
+    supabaseClient
+      .channel('obs_channel_updates') // Unique channel name
+      .on(
+        'postgres_changes',
+        {
+          event: '*', // Listen to all events (INSERT, UPDATE, DELETE)
+          schema: 'public',
+          table: 'obs_channels',
+          filter: `channel=eq.${channel}`, // Only listen for changes to the current channel
+        },
+        (payload) => {
+          console.log('Change received!', payload);
+          // Re-run tick to update the image based on the latest data
+          tick();
+        }
+      )
+      .subscribe();
+  </script>
+</body>
+</html>

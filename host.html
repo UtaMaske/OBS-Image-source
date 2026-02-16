@@ -1,0 +1,498 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1.0" />
+  <title>OBS Overlay – Host Panel</title>
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="js/config.js"></script>
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <div class="logo">🖼️</div>
+        <div>
+          <div class="brand-title">OBS Overlay</div>
+          <div class="brand-sub">Host Panel</div>
+        </div>
+      </div>
+
+      <div class="topbar-actions" id="topbarActions" hidden>
+        <div class="chip">
+          <span class="dot"></span>
+          <span id="userEmail">angemeldet</span>
+        </div>
+        <button class="btn btn-ghost" id="logoutBtn" type="button">Logout</button>
+      </div>
+    </header>
+
+    <!-- LOGIN VIEW -->
+    <main class="main" id="loginView">
+      <section class="card card-lg">
+        <h1 class="h1">Login</h1>
+        <p class="muted">Nur eingeloggte Accounts dürfen Bilder hochladen und das aktive Bild setzen.</p>
+
+        <div class="grid2">
+          <div>
+            <label class="label" for="email">E-Mail</label>
+            <input class="input" id="email" type="email" placeholder="you@domain.tld" autocomplete="email" />
+          </div>
+          <div>
+            <label class="label" for="password">Passwort</label>
+            <input class="input" id="password" type="password" placeholder="••••••••" autocomplete="current-password" />
+          </div>
+        </div>
+
+        <div class="row">
+          <button class="btn" id="loginBtn" type="button">Einloggen</button>
+          <button class="btn btn-secondary" id="signupBtn" type="button">Account erstellen</button>
+        </div>
+
+        <div class="divider"></div>
+
+        <p class="muted tiny">
+          Tipp: Du kannst Accounts auch in Supabase Auth im Dashboard anlegen.
+        </p>
+
+        <div class="toast" id="loginToast" hidden></div>
+      </section>
+    </main>
+
+    <!-- APP VIEW -->
+    <main class="main" id="appView" hidden>
+      <section class="card">
+        <div class="row row-space">
+          <div>
+            <h2 class="h2">Channel</h2>
+            <p class="muted tiny">OBS nutzt <code>/overlay.html?channel=&lt;channel&gt;</code></p>
+          </div>
+
+          <div class="row">
+            <input class="input input-sm" id="channelInput" value="default" />
+            <button class="btn btn-secondary btn-sm" id="loadBtn" type="button">Laden</button>
+          </div>
+        </div>
+
+        <div class="row wrap">
+          <div class="pill">
+            OBS URL:
+            <code id="obsUrl">(wird generiert)</code>
+          </div>
+          <div class="pill">
+            Host URL:
+            <code id="hostUrl">(diese Seite)</code>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="row row-space wrap">
+          <div>
+            <h2 class="h2">Upload</h2>
+            <p class="muted tiny">Max 5MB empfohlen (du kannst das später härter limitieren).</p>
+          </div>
+
+          <div class="row wrap">
+            <input class="file" type="file" id="fileInput" accept="image/*" />
+            <button class="btn" id="uploadBtn" type="button">Hochladen</button>
+            <button class="btn btn-ghost" id="clearBtn" type="button">Aktives Bild ausblenden</button>
+          </div>
+        </div>
+
+        <div class="toast" id="appToast" hidden></div>
+      </section>
+
+      <section class="card">
+        <div class="row row-space wrap">
+          <div>
+            <h2 class="h2">Galerie</h2>
+            <p class="muted tiny">Klick auf ein Bild = wird sofort aktiv.</p>
+          </div>
+          <div class="row">
+            <button class="btn btn-secondary btn-sm" id="refreshBtn" type="button">Refresh</button>
+          </div>
+        </div>
+
+        <div class="gallery" id="gallery"></div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span class="muted tiny">Built with Supabase Storage + Auth. Overlay ist read-only für OBS.</span>
+    </footer>
+  </div>
+
+<script>
+  // --- Supabase client ---
+  const supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+  // --- Elements ---
+  const loginView = document.getElementById("loginView");
+  const appView = document.getElementById("appView");
+  const topbarActions = document.getElementById("topbarActions");
+  const userEmailEl = document.getElementById("userEmail");
+
+  const emailEl = document.getElementById("email");
+  const passwordEl = document.getElementById("password");
+  const loginBtn = document.getElementById("loginBtn");
+  const signupBtn = document.getElementById("signupBtn");
+  const logoutBtn = document.getElementById("logoutBtn");
+
+  const channelInput = document.getElementById("channelInput");
+  const loadBtn = document.getElementById("loadBtn");
+  const obsUrlEl = document.getElementById("obsUrl");
+  const hostUrlEl = document.getElementById("hostUrl");
+
+  const fileInput = document.getElementById("fileInput");
+  const uploadBtn = document.getElementById("uploadBtn");
+  const clearBtn = document.getElementById("clearBtn");
+  const refreshBtn = document.getElementById("refreshBtn");
+  const gallery = document.getElementById("gallery");
+
+  const loginToast = document.getElementById("loginToast");
+  const appToast = document.getElementById("appToast");
+
+  // --- Helpers ---
+  function toast(el, msg, kind="info") {
+    el.hidden = false;
+    el.className = `toast toast-${kind}`;
+    el.textContent = msg;
+    clearTimeout(el._t);
+    el._t = setTimeout(() => { el.hidden = true; }, 4500);
+  }
+
+  function currentOrigin() {
+    // Works on any static host (Pages/Netlify/etc)
+    return window.location.origin;
+  }
+
+  function overlayUrl(channel) {
+    return `${currentOrigin()}/overlay.html?channel=${encodeURIComponent(channel)}`;
+  }
+
+  function hostUrl() {
+    return window.location.href.split("#")[0];
+  }
+
+  async function ensureChannelRow(channel) {
+    // create row if missing (requires auth + insert policy)
+    const { data, error } = await supabaseClient
+      .from("obs_channels")
+      .select("channel")
+      .eq("channel", channel)
+      .maybeSingle();
+
+    if (error) throw error;
+    if (data) return;
+
+    const ins = await supabaseClient
+      .from("obs_channels")
+      .insert({ channel, active_path: null });
+
+    if (ins.error) throw ins.error;
+  }
+
+  async function setActive(channel, pathOrNull) {
+    const { error } = await supabaseClient
+      .from("obs_channels")
+      .update({ active_path: pathOrNull })
+      .eq("channel", channel);
+
+    if (error) throw error;
+  }
+
+  async function uploadFile(channel, file, originalFileName) {
+    const safeName = originalFileName.replace(/[^a-zA-Z0-9._-]/g, "_");
+    const path = `${channel}/${Date.now()}_${safeName}`;
+
+    const up = await supabaseClient.storage.from("obs-images").upload(path, file, {
+      cacheControl: "3600",
+      upsert: false,
+      contentType: file.type || "application/octet-stream",
+    });
+
+    if (up.error) throw up.error;
+    return path;
+  }
+
+  async function listImages(channel) {
+    const res = await supabaseClient.storage.from("obs-images").list(channel, {
+      limit: 200,
+      sortBy: { column: "name", order: "desc" },
+    });
+    if (res.error) throw res.error;
+    return res.data || [];
+  }
+
+  function publicUrl(path) {
+    return supabaseClient.storage.from("obs-images").getPublicUrl(path).data.publicUrl;
+  }
+
+  async function resizeImage(file, maxWidth, maxHeight) {
+    return new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onload = (event) => {
+        const img = new Image();
+        img.onload = () => {
+          const canvas = document.createElement("canvas");
+          const ctx = canvas.getContext("2d");
+
+          canvas.width = maxWidth;
+          canvas.height = maxHeight;
+
+          let sx = 0;
+          let sy = 0;
+          let sWidth = img.width;
+          let sHeight = img.height;
+
+          const imageAspectRatio = img.width / img.height;
+          const canvasAspectRatio = maxWidth / maxHeight;
+
+          if (imageAspectRatio > canvasAspectRatio) {
+            // Image is wider than canvas. Crop the width of the image.
+            sWidth = img.height * canvasAspectRatio;
+            sx = (img.width - sWidth) / 2;
+          } else if (imageAspectRatio < canvasAspectRatio) {
+            // Image is taller than canvas. Crop the height of the image.
+            sHeight = img.width / canvasAspectRatio;
+            sy = (img.height - sHeight) / 2;
+          }
+          // If imageAspectRatio == canvasAspectRatio, no cropping needed, use full image (sWidth, sHeight stay img.width, img.height)
+
+          // Draw the cropped portion of the image to fill the canvas
+          ctx.drawImage(img, sx, sy, sWidth, sHeight, 0, 0, maxWidth, maxHeight);
+
+          canvas.toBlob((blob) => {
+            resolve(blob);
+          }, file.type, 0.9); // Use original file type for the blob, 0.9 quality for JPEG
+        };
+        img.src = event.target.result;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function deleteImage(channel, path) {
+    try {
+      const { error } = await supabaseClient.storage.from("obs-images").remove([path]);
+      if (error) throw error;
+      toast(appToast, "Bild gelöscht ✅", "ok");
+      await loadGallery(channel); // Refresh gallery after deletion
+    } catch (e) {
+      toast(appToast, `Fehler beim Löschen: ${e.message || e}`, "err");
+    }
+  }
+
+  async function loadGallery(channel) {
+    gallery.innerHTML = `<div class="muted tiny">Lade…</div>`;
+
+    const { data: activeRow } = await supabaseClient
+      .from("obs_channels")
+      .select("active_path")
+      .eq("channel", channel)
+      .single();
+
+    const activePath = activeRow?.active_path || null;
+
+    const files = await listImages(channel);
+    if (!files.length) {
+      gallery.innerHTML = `<div class="muted tiny">Noch keine Bilder im Bucket-Ordner <code>${channel}/</code>.</div>`;
+      return;
+    }
+
+    gallery.innerHTML = "";
+    files.forEach(f => {
+      const path = `${channel}/${f.name}`;
+      const url = publicUrl(path);
+
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = "thumb" + (activePath === path ? " thumb-active" : "");
+      card.title = "Klick = aktiv setzen";
+
+                card.innerHTML = `
+                  <img src="${url}" alt="" loading="lazy">
+                  <div class="thumb-meta">
+                    <div class="thumb-name">${f.name}</div>
+                    <div class="thumb-actions">
+                      <span class="badge">${activePath === path ? "AKTIV" : "SETZEN"}</span>
+                      <button class="btn btn-icon-sm" data-path="${path}" title="Bild löschen">🗑️</button>
+                    </div>
+                  </div>
+                `;
+      
+                card.onclick = async () => {
+                  try {
+                    await setActive(channel, path);
+                    toast(appToast, "Aktives Bild gesetzt ✅", "ok");
+                    await loadGallery(channel);
+                  } catch (e) {
+                    toast(appToast, `Fehler: ${e.message || e}`, "err");
+                  }
+                };
+      
+                // Add event listener for delete button
+                const deleteButton = card.querySelector(`button[data-path="${path}"]`);
+                deleteButton.onclick = async (e) => {
+                  e.stopPropagation(); // Prevent the card's onclick from firing
+                  if (confirm(`Soll das Bild "${f.name}" wirklich gelöscht werden?`)) {
+                    await deleteImage(channel, path);
+                  }
+                };
+      
+                gallery.appendChild(card);    });
+  }
+
+  async function renderAuthed(session) {
+    if (!session) {
+      // show login
+      loginView.classList.remove('hidden-element');
+      appView.hidden = true;
+      topbarActions.hidden = true;
+      return;
+    }
+
+    // show app
+    loginView.classList.add('hidden-element');
+    appView.hidden = false;
+    topbarActions.hidden = false;
+
+    userEmailEl.textContent = session.user.email || "angemeldet";
+
+    const channel = channelInput.value.trim() || "default";
+    obsUrlEl.textContent = overlayUrl(channel);
+    hostUrlEl.textContent = hostUrl();
+
+    try {
+      await ensureChannelRow(channel);
+      await loadGallery(channel);
+    } catch (e) {
+      toast(appToast, `Setup-Fehler: ${e.message || e}`, "err");
+    }
+  }
+
+  // --- Auth actions ---
+  loginBtn.onclick = async () => {
+    const email = emailEl.value.trim();
+    const password = passwordEl.value;
+    if (!email || !password) return toast(loginToast, "Bitte E-Mail + Passwort ausfüllen.", "warn");
+
+    const { data, error } = await supabaseClient.auth.signInWithPassword({ email, password });
+    if (error) return toast(loginToast, error.message, "err");
+
+    toast(loginToast, "Eingeloggt ✅", "ok");
+    await renderAuthed(data.session);
+  };
+
+  signupBtn.onclick = async () => {
+    const email = emailEl.value.trim();
+    const password = passwordEl.value;
+    if (!email || !password) return toast(loginToast, "Bitte E-Mail + Passwort ausfüllen.", "warn");
+
+    const { data, error } = await supabaseClient.auth.signUp({ email, password });
+    if (error) return toast(loginToast, error.message, "err");
+
+    toast(loginToast, "Account erstellt ✅ (ggf. E-Mail bestätigen)", "ok");
+  };
+
+  logoutBtn.onclick = async () => {
+    await supabaseClient.auth.signOut();
+    await renderAuthed(null);
+  };
+
+  // --- App actions ---
+  loadBtn.onclick = async () => {
+    const channel = channelInput.value.trim() || "default";
+    obsUrlEl.textContent = overlayUrl(channel);
+    hostUrlEl.textContent = hostUrl();
+    try {
+      await ensureChannelRow(channel);
+      await loadGallery(channel);
+      toast(appToast, "Channel geladen ✅", "ok");
+    } catch (e) {
+      toast(appToast, `Fehler: ${e.message || e}`, "err");
+    }
+  };
+
+  refreshBtn.onclick = async () => {
+    const channel = channelInput.value.trim() || "default";
+    try {
+      await loadGallery(channel);
+      toast(appToast, "Aktualisiert ✅", "ok");
+    } catch (e) {
+      toast(appToast, `Fehler: ${e.message || e}`, "err");
+    }
+  };
+
+  uploadBtn.onclick = async () => {
+    const channel = channelInput.value.trim() || "default";
+    const file = fileInput.files[0];
+    if (!file) return toast(appToast, "Bitte ein Bild auswählen.", "warn");
+
+    // Resize image to 1920x1080 before upload
+    let resizedFile;
+    try {
+      toast(appToast, "Bild wird skaliert...", "info");
+      resizedFile = await resizeImage(file, 1920, 1080);
+    } catch (e) {
+      return toast(appToast, `Fehler beim Skalieren des Bildes: ${e.message || e}`, "err");
+    }
+
+    // Soft limit (browser side) - apply to resized file if needed, or remove as resizing handles size
+    // The original check for 5MB is now mostly moot as the image is resized.
+    // If a very high-res image is reduced to 1920x1080, its size will likely be below 5MB.
+    // If still needed, check resizedFile.size
+    if (resizedFile.size > 5 * 1024 * 1024) {
+         return toast(appToast, "Datei ist zu groß nach Skalierung (empfohlen max. 5MB).", "warn");
+    }
+
+    try {
+      await ensureChannelRow(channel);
+                const path = await uploadFile(channel, resizedFile, file.name); // Pass resized blob and original file name      await setActive(channel, path);
+      fileInput.value = "";
+      toast(appToast, "Upload fertig & aktiv gesetzt ✅", "ok");
+      await loadGallery(channel);
+    } catch (e) {
+      toast(appToast, `Upload-Fehler: ${e.message || e}`, "err");
+    }
+  };
+
+  clearBtn.onclick = async () => {
+    const channel = channelInput.value.trim() || "default";
+    try {
+      await ensureChannelRow(channel);
+      await setActive(channel, null);
+      toast(appToast, "Aktives Bild ausgeblendet ✅", "ok");
+      await loadGallery(channel);
+    } catch (e) {
+      toast(appToast, `Fehler: ${e.message || e}`, "err");
+    }
+  };
+
+        // --- initial session ---
+        (async () => {
+          const { data } = await supabaseClient.auth.getSession();
+          console.log("Supabase initial session data:", data.session);
+          await renderAuthed(data.session);
+  
+          console.log("Supabase accessibility: Supabase client is initialized and accessible.");
+          supabaseClient.auth.onAuthStateChange(async (_event, session) => {
+            console.log("Supabase Auth State Change:", _event, session);
+            if (session) {
+              console.log("User is logged in:", session.user.email);
+            } else {
+              console.log("User is logged out.");
+            }
+            await renderAuthed(session);
+          });
+        })();</script>
+</body>
+</html>
