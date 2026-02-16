@@ -71,24 +71,12 @@
       <section class="card">
         <div class="row row-space">
           <div>
-            <h2 class="h2">Channel</h2>
-            <p class="muted tiny">OBS nutzt <code>/overlay.html?channel=&lt;channel&gt;</code></p>
+            <h2 class="h2">OBS Overlay URL</h2>
+            <p class="muted tiny">Diese URL fügst du in OBS als Browser Source ein. (Empfohlene Breite: 1920, Höhe: 1080)</p>
           </div>
-
-          <div class="row">
-            <input class="input input-sm" id="channelInput" value="default" />
-            <button class="btn btn-secondary btn-sm" id="loadBtn" type="button">Laden</button>
-          </div>
-        </div>
-
-        <div class="row wrap">
           <div class="pill">
-            OBS URL:
+            URL:
             <code id="obsUrl">(wird generiert)</code>
-          </div>
-          <div class="pill">
-            Host URL:
-            <code id="hostUrl">(diese Seite)</code>
           </div>
         </div>
       </section>
@@ -101,9 +89,8 @@
           </div>
 
           <div class="row wrap">
-            <input class="file" type="file" id="fileInput" accept="image/*" />
+            <input class="file" type="file" id="fileInput" accept="image/*" multiple />
             <button class="btn" id="uploadBtn" type="button">Hochladen</button>
-            <button class="btn btn-ghost" id="clearBtn" type="button">Aktives Bild ausblenden</button>
           </div>
         </div>
 
@@ -118,6 +105,7 @@
           </div>
           <div class="row">
             <button class="btn btn-secondary btn-sm" id="refreshBtn" type="button">Refresh</button>
+            <button class="btn btn-ghost btn-sm" id="clearBtn" type="button">Kein Bild setzen</button>
           </div>
         </div>
 
@@ -131,368 +119,445 @@
   </div>
 
 <script>
-  // --- Supabase client ---
-  const supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
-
-  // --- Elements ---
-  const loginView = document.getElementById("loginView");
-  const appView = document.getElementById("appView");
-  const topbarActions = document.getElementById("topbarActions");
-  const userEmailEl = document.getElementById("userEmail");
-
-  const emailEl = document.getElementById("email");
-  const passwordEl = document.getElementById("password");
-  const loginBtn = document.getElementById("loginBtn");
-  const signupBtn = document.getElementById("signupBtn");
-  const logoutBtn = document.getElementById("logoutBtn");
-
-  const channelInput = document.getElementById("channelInput");
-  const loadBtn = document.getElementById("loadBtn");
-  const obsUrlEl = document.getElementById("obsUrl");
-  const hostUrlEl = document.getElementById("hostUrl");
-
-  const fileInput = document.getElementById("fileInput");
-  const uploadBtn = document.getElementById("uploadBtn");
-  const clearBtn = document.getElementById("clearBtn");
-  const refreshBtn = document.getElementById("refreshBtn");
-  const gallery = document.getElementById("gallery");
-
-  const loginToast = document.getElementById("loginToast");
-  const appToast = document.getElementById("appToast");
-
-  // --- Helpers ---
-  function toast(el, msg, kind="info") {
-    el.hidden = false;
-    el.className = `toast toast-${kind}`;
-    el.textContent = msg;
-    clearTimeout(el._t);
-    el._t = setTimeout(() => { el.hidden = true; }, 4500);
-  }
-
-  function currentOrigin() {
-    // Works on any static host (Pages/Netlify/etc)
-    return window.location.origin;
-  }
-
-  function overlayUrl(channel) {
-    return `${currentOrigin()}/overlay.html?channel=${encodeURIComponent(channel)}`;
-  }
-
-  function hostUrl() {
-    return window.location.href.split("#")[0];
-  }
-
-  async function ensureChannelRow(channel) {
-    // create row if missing (requires auth + insert policy)
-    const { data, error } = await supabaseClient
-      .from("obs_channels")
-      .select("channel")
-      .eq("channel", channel)
-      .maybeSingle();
-
-    if (error) throw error;
-    if (data) return;
-
-    const ins = await supabaseClient
-      .from("obs_channels")
-      .insert({ channel, active_path: null });
-
-    if (ins.error) throw ins.error;
-  }
-
-  async function setActive(channel, pathOrNull) {
-    const { error } = await supabaseClient
-      .from("obs_channels")
-      .update({ active_path: pathOrNull })
-      .eq("channel", channel);
-
-    if (error) throw error;
-  }
-
-  async function uploadFile(channel, file, originalFileName) {
-    const safeName = originalFileName.replace(/[^a-zA-Z0-9._-]/g, "_");
-    const path = `${channel}/${Date.now()}_${safeName}`;
-
-    const up = await supabaseClient.storage.from("obs-images").upload(path, file, {
-      cacheControl: "3600",
-      upsert: false,
-      contentType: file.type || "application/octet-stream",
-    });
-
-    if (up.error) throw up.error;
-    return path;
-  }
-
-  async function listImages(channel) {
-    const res = await supabaseClient.storage.from("obs-images").list(channel, {
-      limit: 200,
-      sortBy: { column: "name", order: "desc" },
-    });
-    if (res.error) throw res.error;
-    return res.data || [];
-  }
-
-  function publicUrl(path) {
-    return supabaseClient.storage.from("obs-images").getPublicUrl(path).data.publicUrl;
-  }
-
-  async function resizeImage(file, maxWidth, maxHeight) {
-    return new Promise((resolve) => {
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        const img = new Image();
-        img.onload = () => {
-          const canvas = document.createElement("canvas");
-          const ctx = canvas.getContext("2d");
-
-          canvas.width = maxWidth;
-          canvas.height = maxHeight;
-
-          let sx = 0;
-          let sy = 0;
-          let sWidth = img.width;
-          let sHeight = img.height;
-
-          const imageAspectRatio = img.width / img.height;
-          const canvasAspectRatio = maxWidth / maxHeight;
-
-          if (imageAspectRatio > canvasAspectRatio) {
-            // Image is wider than canvas. Crop the width of the image.
-            sWidth = img.height * canvasAspectRatio;
-            sx = (img.width - sWidth) / 2;
-          } else if (imageAspectRatio < canvasAspectRatio) {
-            // Image is taller than canvas. Crop the height of the image.
-            sHeight = img.width / canvasAspectRatio;
-            sy = (img.height - sHeight) / 2;
-          }
-          // If imageAspectRatio == canvasAspectRatio, no cropping needed, use full image (sWidth, sHeight stay img.width, img.height)
-
-          // Draw the cropped portion of the image to fill the canvas
-          ctx.drawImage(img, sx, sy, sWidth, sHeight, 0, 0, maxWidth, maxHeight);
-
-          canvas.toBlob((blob) => {
-            resolve(blob);
-          }, file.type, 0.9); // Use original file type for the blob, 0.9 quality for JPEG
-        };
-        img.src = event.target.result;
-      };
-      reader.readAsDataURL(file);
-    });
-  }
-
-  async function deleteImage(channel, path) {
-    try {
-      const { error } = await supabaseClient.storage.from("obs-images").remove([path]);
-      if (error) throw error;
-      toast(appToast, "Bild gelöscht ✅", "ok");
-      await loadGallery(channel); // Refresh gallery after deletion
-    } catch (e) {
-      toast(appToast, `Fehler beim Löschen: ${e.message || e}`, "err");
-    }
-  }
-
-  async function loadGallery(channel) {
-    gallery.innerHTML = `<div class="muted tiny">Lade…</div>`;
-
-    const { data: activeRow } = await supabaseClient
-      .from("obs_channels")
-      .select("active_path")
-      .eq("channel", channel)
-      .single();
-
-    const activePath = activeRow?.active_path || null;
-
-    const files = await listImages(channel);
-    if (!files.length) {
-      gallery.innerHTML = `<div class="muted tiny">Noch keine Bilder im Bucket-Ordner <code>${channel}/</code>.</div>`;
-      return;
-    }
-
-    gallery.innerHTML = "";
-    files.forEach(f => {
-      const path = `${channel}/${f.name}`;
-      const url = publicUrl(path);
-
-      const card = document.createElement("button");
-      card.type = "button";
-      card.className = "thumb" + (activePath === path ? " thumb-active" : "");
-      card.title = "Klick = aktiv setzen";
-
-                card.innerHTML = `
-                  <img src="${url}" alt="" loading="lazy">
-                  <div class="thumb-meta">
-                    <div class="thumb-name">${f.name}</div>
-                    <div class="thumb-actions">
-                      <span class="badge">${activePath === path ? "AKTIV" : "SETZEN"}</span>
-                      <button class="btn btn-icon-sm" data-path="${path}" title="Bild löschen">🗑️</button>
-                    </div>
-                  </div>
-                `;
-      
-                card.onclick = async () => {
-                  try {
-                    await setActive(channel, path);
-                    toast(appToast, "Aktives Bild gesetzt ✅", "ok");
-                    await loadGallery(channel);
-                  } catch (e) {
-                    toast(appToast, `Fehler: ${e.message || e}`, "err");
-                  }
-                };
-      
-                // Add event listener for delete button
-                const deleteButton = card.querySelector(`button[data-path="${path}"]`);
-                deleteButton.onclick = async (e) => {
-                  e.stopPropagation(); // Prevent the card's onclick from firing
-                  if (confirm(`Soll das Bild "${f.name}" wirklich gelöscht werden?`)) {
-                    await deleteImage(channel, path);
-                  }
-                };
-      
-                gallery.appendChild(card);    });
-  }
-
-  async function renderAuthed(session) {
-    if (!session) {
-      // show login
-      loginView.classList.remove('hidden-element');
-      appView.hidden = true;
-      topbarActions.hidden = true;
-      return;
-    }
-
-    // show app
-    loginView.classList.add('hidden-element');
-    appView.hidden = false;
-    topbarActions.hidden = false;
-
-    userEmailEl.textContent = session.user.email || "angemeldet";
-
-    const channel = channelInput.value.trim() || "default";
-    obsUrlEl.textContent = overlayUrl(channel);
-    hostUrlEl.textContent = hostUrl();
-
-    try {
-      await ensureChannelRow(channel);
-      await loadGallery(channel);
-    } catch (e) {
-      toast(appToast, `Setup-Fehler: ${e.message || e}`, "err");
-    }
-  }
-
-  // --- Auth actions ---
-  loginBtn.onclick = async () => {
-    const email = emailEl.value.trim();
-    const password = passwordEl.value;
-    if (!email || !password) return toast(loginToast, "Bitte E-Mail + Passwort ausfüllen.", "warn");
-
-    const { data, error } = await supabaseClient.auth.signInWithPassword({ email, password });
-    if (error) return toast(loginToast, error.message, "err");
-
-    toast(loginToast, "Eingeloggt ✅", "ok");
-    await renderAuthed(data.session);
-  };
-
-  signupBtn.onclick = async () => {
-    const email = emailEl.value.trim();
-    const password = passwordEl.value;
-    if (!email || !password) return toast(loginToast, "Bitte E-Mail + Passwort ausfüllen.", "warn");
-
-    const { data, error } = await supabaseClient.auth.signUp({ email, password });
-    if (error) return toast(loginToast, error.message, "err");
-
-    toast(loginToast, "Account erstellt ✅ (ggf. E-Mail bestätigen)", "ok");
-  };
-
-  logoutBtn.onclick = async () => {
-    await supabaseClient.auth.signOut();
-    await renderAuthed(null);
-  };
-
-  // --- App actions ---
-  loadBtn.onclick = async () => {
-    const channel = channelInput.value.trim() || "default";
-    obsUrlEl.textContent = overlayUrl(channel);
-    hostUrlEl.textContent = hostUrl();
-    try {
-      await ensureChannelRow(channel);
-      await loadGallery(channel);
-      toast(appToast, "Channel geladen ✅", "ok");
-    } catch (e) {
-      toast(appToast, `Fehler: ${e.message || e}`, "err");
-    }
-  };
-
-  refreshBtn.onclick = async () => {
-    const channel = channelInput.value.trim() || "default";
-    try {
-      await loadGallery(channel);
-      toast(appToast, "Aktualisiert ✅", "ok");
-    } catch (e) {
-      toast(appToast, `Fehler: ${e.message || e}`, "err");
-    }
-  };
-
-  uploadBtn.onclick = async () => {
-    const channel = channelInput.value.trim() || "default";
-    const file = fileInput.files[0];
-    if (!file) return toast(appToast, "Bitte ein Bild auswählen.", "warn");
-
-    // Resize image to 1920x1080 before upload
-    let resizedFile;
-    try {
-      toast(appToast, "Bild wird skaliert...", "info");
-      resizedFile = await resizeImage(file, 1920, 1080);
-    } catch (e) {
-      return toast(appToast, `Fehler beim Skalieren des Bildes: ${e.message || e}`, "err");
-    }
-
-    // Soft limit (browser side) - apply to resized file if needed, or remove as resizing handles size
-    // The original check for 5MB is now mostly moot as the image is resized.
-    // If a very high-res image is reduced to 1920x1080, its size will likely be below 5MB.
-    // If still needed, check resizedFile.size
-    if (resizedFile.size > 5 * 1024 * 1024) {
-         return toast(appToast, "Datei ist zu groß nach Skalierung (empfohlen max. 5MB).", "warn");
-    }
-
-    try {
-      await ensureChannelRow(channel);
-                const path = await uploadFile(channel, resizedFile, file.name); // Pass resized blob and original file name      await setActive(channel, path);
-      fileInput.value = "";
-      toast(appToast, "Upload fertig & aktiv gesetzt ✅", "ok");
-      await loadGallery(channel);
-    } catch (e) {
-      toast(appToast, `Upload-Fehler: ${e.message || e}`, "err");
-    }
-  };
-
-  clearBtn.onclick = async () => {
-    const channel = channelInput.value.trim() || "default";
-    try {
-      await ensureChannelRow(channel);
-      await setActive(channel, null);
-      toast(appToast, "Aktives Bild ausgeblendet ✅", "ok");
-      await loadGallery(channel);
-    } catch (e) {
-      toast(appToast, `Fehler: ${e.message || e}`, "err");
-    }
-  };
-
-        // --- initial session ---
-        (async () => {
-          const { data } = await supabaseClient.auth.getSession();
-          console.log("Supabase initial session data:", data.session);
-          await renderAuthed(data.session);
+    // --- Supabase client ---
+    const supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
   
-          console.log("Supabase accessibility: Supabase client is initialized and accessible.");
-          supabaseClient.auth.onAuthStateChange(async (_event, session) => {
-            console.log("Supabase Auth State Change:", _event, session);
-            if (session) {
-              console.log("User is logged in:", session.user.email);
-            } else {
-              console.log("User is logged out.");
-            }
-            await renderAuthed(session);
+    // --- Global channel ---
+    const channel = "default";
+  
+    // --- Elements ---
+    const loginView = document.getElementById("loginView");
+    const appView = document.getElementById("appView");
+    const topbarActions = document.getElementById("topbarActions");
+    const userEmailEl = document.getElementById("userEmail");
+  
+    const emailEl = document.getElementById("email");
+    const passwordEl = document.getElementById("password");
+    const loginBtn = document.getElementById("loginBtn");
+    const signupBtn = document.getElementById("signupBtn");
+    const logoutBtn = document.getElementById("logoutBtn");
+  
+    const obsUrlEl = document.getElementById("obsUrl");
+  
+    const fileInput = document.getElementById("fileInput");
+    const uploadBtn = document.getElementById("uploadBtn");
+    const clearBtn = document.getElementById("clearBtn");
+    const refreshBtn = document.getElementById("refreshBtn");
+    const gallery = document.getElementById("gallery");
+  
+    const loginToast = document.getElementById("loginToast");
+    const appToast = document.getElementById("appToast");
+  
+    // --- Helpers ---
+    function toast(el, msg, kind="info") {
+      el.removeAttribute('hidden'); // Use removeAttribute for consistency
+      el.className = `toast toast-${kind}`;
+      el.textContent = msg;
+      clearTimeout(el._t);
+      el._t = setTimeout(() => { el.hidden = true; }, 4500);
+    }
+  
+    function currentOrigin() {
+      // Works on any static host (Pages/Netlify/etc)
+      return window.location.origin;
+    }
+  
+    function overlayUrl(ch) { // Renamed parameter to ch to avoid conflict with global channel
+      return `${currentOrigin()}/overlay.html?channel=${encodeURIComponent(ch)}`;
+    }
+  
+    async function ensureChannelRow(ch) { // Renamed parameter to ch
+      // create row if missing (requires auth + insert policy)
+      const { data, error } = await supabaseClient
+        .from("obs_channels")
+        .select("channel")
+        .eq("channel", ch)
+        .maybeSingle();
+  
+      if (error) throw error;
+      if (data) return;
+  
+      const ins = await supabaseClient
+        .from("obs_channels")
+        .insert({ channel: ch, active_path: null }); // Use ch here
+  
+      if (ins.error) throw ins.error;
+    }
+  
+    async function setActive(ch, pathOrNull) { // Renamed parameter to ch
+      const { error } = await supabaseClient
+        .from("obs_channels")
+        .update({ active_path: pathOrNull })
+        .eq("channel", ch); // Use ch here
+  
+      if (error) throw error;
+    }
+  
+    async function uploadFile(ch, file, originalFileName) { // Renamed parameter to ch
+      const safeName = originalFileName.replace(/[^a-zA-Z0-9._-]/g, "_");
+      const fileExtension = originalFileName.split('.').pop();
+      const baseFileName = originalFileName.split('.').slice(0, -1).join('.');
+  
+      let currentFileName = baseFileName;
+      let counter = 0;
+      let finalPath = '';
+  
+      while (true) {
+        let testFileName = currentFileName;
+        if (counter > 0) {
+          testFileName = `${baseFileName} (${counter})`;
+        }
+        const fullTestFileName = `${testFileName}${fileExtension ? `.${fileExtension}` : ''}`;
+        
+        finalPath = `${ch}/${fullTestFileName}`; // Use ch here
+  
+        // Check if file already exists
+        const { data: existingFiles, error: listError } = await supabaseClient.storage
+          .from("obs-images")
+          .list(ch, { // Use ch here
+            search: fullTestFileName // Search for the exact file name
           });
-        })();</script>
+  
+        if (listError) throw listError;
+  
+        const exists = existingFiles.some(f => f.name === fullTestFileName);
+  
+        if (!exists) {
+          break; // Name is unique
+        }
+  
+        counter++;
+        if (counter > 200) { // Prevent infinite loops for extremely common names
+          throw new Error("Too many files with similar name, could not find unique name.");
+        }
+      }
+  
+      const up = await supabaseClient.storage.from("obs-images").upload(finalPath, file, {
+        cacheControl: "3600",
+        upsert: false,
+        contentType: file.type || "application/octet-stream",
+      });
+  
+      if (up.error) throw up.error;
+      return finalPath;
+    }
+  
+    async function listImages(ch) { // Renamed parameter to ch
+      const res = await supabaseClient.storage.from("obs-images").list(ch, { // Use ch here
+        limit: 200,
+        sortBy: { column: "name", order: "desc" },
+      });
+      if (res.error) throw res.error;
+      return res.data || [];
+    }
+  
+    function publicUrl(path) {
+      return supabaseClient.storage.from("obs-images").getPublicUrl(path).data.publicUrl;
+    }
+  
+    async function resizeImage(file, maxWidth, maxHeight) {
+      return new Promise((resolve) => {
+        const reader = new FileReader();
+        reader.onload = (event) => {
+          const img = new Image();
+          img.onload = () => {
+            const canvas = document.createElement("canvas");
+            const ctx = canvas.getContext("2d");
+  
+            canvas.width = maxWidth;
+            canvas.height = maxHeight;
+  
+            let sx = 0;
+            let sy = 0;
+            let sWidth = img.width;
+            let sHeight = img.height;
+  
+            const imageAspectRatio = img.width / img.height;
+            const canvasAspectRatio = maxWidth / maxHeight;
+  
+            if (imageAspectRatio > canvasAspectRatio) {
+              // Image is wider than canvas. Crop the width of the image.
+              sWidth = img.height * canvasAspectRatio;
+              sx = (img.width - sWidth) / 2;
+            } else if (imageAspectRatio < canvasAspectRatio) {
+              // Image is taller than canvas. Crop the height of the image.
+              sHeight = img.width / canvasAspectRatio;
+              sy = (img.height - sHeight) / 2;
+            }
+            // If imageAspectRatio == canvasAspectRatio, no cropping needed, use full image (sWidth, sHeight stay img.width, img.height)
+  
+            // Draw the cropped portion of the image to fill the canvas
+            ctx.drawImage(img, sx, sy, sWidth, sHeight, 0, 0, maxWidth, maxHeight);
+  
+            canvas.toBlob((blob) => {
+              resolve(blob);
+            }, file.type, 0.9); // Use original file type for the blob, 0.9 quality for JPEG
+          };
+          img.src = event.target.result;
+        };
+        reader.readAsDataURL(file);
+      });
+    }
+  
+    async function renameImage(ch, oldPath, oldFileName, newFileName) { // Renamed parameter to ch
+      if (!newFileName || newFileName.trim() === "") {
+        toast(appToast, "Der neue Dateiname darf nicht leer sein.", "warn");
+        return;
+      }
+  
+      const fileExtension = oldFileName.split('.').pop();
+      const newSafeFileName = newFileName.replace(/[^a-zA-Z0-9._-]/g, "_") + (fileExtension ? `.${fileExtension}` : '');
+      const newPath = `${ch}/${newSafeFileName}`; // Use ch here
+  
+      if (oldPath === newPath) {
+        toast(appToast, "Dateiname wurde nicht geändert.", "info");
+        return;
+      }
+  
+      try {
+        // 1. Move/Rename the file in Supabase Storage
+        const { data: moveData, error: moveError } = await supabaseClient.storage
+          .from("obs-images")
+          .move(oldPath, newPath);
+  
+        if (moveError) throw moveError;
+  
+        // 2. Check if the old image was the active one and update active_path in the database
+        const { data: activeRow } = await supabaseClient
+          .from("obs_channels")
+          .select("active_path")
+          .eq("channel", ch) // Use ch here
+          .single();
+  
+        if (activeRow && activeRow.active_path === oldPath) {
+          const { error: updateError } = await supabaseClient
+            .from("obs_channels")
+            .update({ active_path: newPath })
+            .eq("channel", ch); // Use ch here
+  
+          if (updateError) throw updateError;
+        }
+  
+        toast(appToast, `Bild erfolgreich umbenannt zu ${newSafeFileName} ✅`, "ok");
+        await loadGallery(ch); // Refresh gallery after rename, use ch here
+      } catch (e) {
+        toast(appToast, `Fehler beim Umbenennen: ${e.message || e}`, "err");
+      }
+    }
+  
+    async function deleteImage(ch, path) { // Renamed parameter to ch
+      try {
+        const { error } = await supabaseClient.storage.from("obs-images").remove([path]);
+        if (error) throw error;
+        toast(appToast, "Bild gelöscht ✅", "ok");
+        await loadGallery(ch); // Refresh gallery after deletion, use ch here
+      } catch (e) {
+        toast(appToast, `Fehler beim Löschen: ${e.message || e}`, "err");
+      }
+    }
+  
+    async function loadGallery(ch) { // Renamed parameter to ch
+      gallery.innerHTML = `<div class="muted tiny">Lade…</div>`;
+  
+      const { data: activeRow } = await supabaseClient
+        .from("obs_channels")
+        .select("active_path")
+        .eq("channel", ch) // Use ch here
+        .single();
+  
+      const activePath = activeRow?.active_path || null;
+  
+      const files = await listImages(ch); // Use ch here
+      if (!files.length) {
+        gallery.innerHTML = `<div class="muted tiny">Noch keine Bilder im Bucket-Ordner <code>${ch}/</code>.</div>`; // Use ch here
+        return;
+      }
+  
+      gallery.innerHTML = "";
+      files.forEach(f => {
+        const path = `${ch}/${f.name}`; // Use ch here
+        const url = publicUrl(path);
+  
+        const card = document.createElement("button");
+        card.type = "button";
+        card.className = "thumb" + (activePath === path ? " thumb-active" : "");
+        card.title = "Klick = aktiv setzen";
+  
+                      card.innerHTML = `
+                        <img src="${url}" alt="" loading="lazy">
+                        <div class="thumb-meta">
+                          <div class="thumb-name">${f.name}</div>
+                          <div class="thumb-actions">
+                            <span class="badge">${activePath === path ? "AKTIV" : "SETZEN"}</span>
+                            <button class="btn btn-icon-sm" data-path="${path}" data-filename="${f.name}" title="Bild umbenennen">✏️</button>
+                            <button class="btn btn-icon-sm" data-path="${path}" title="Bild löschen">🗑️</button>
+                          </div>
+                        </div>
+                      `;
+            
+                      card.onclick = async () => {
+                        try {
+                          await setActive(ch, path); // Use ch here
+                          toast(appToast, "Aktives Bild gesetzt ✅", "ok");
+                          await loadGallery(ch); // Use ch here
+                        } catch (e) {
+                          toast(appToast, `Fehler: ${e.message || e}`, "err");
+                        }
+                      };
+            
+                      // Add event listener for rename button
+                      const renameButton = card.querySelector(`button[title="Bild umbenennen"]`);
+                      renameButton.onclick = async (e) => {
+                        e.stopPropagation(); // Prevent the card's onclick from firing
+                        const oldFileName = e.currentTarget.dataset.filename;
+                        const fileExtension = oldFileName.split('.').pop();
+                        const baseName = oldFileName.split('.').slice(0, -1).join('.');
+                        const newFileName = prompt(`Neuen Namen für "${oldFileName}" eingeben (ohne Dateiendung):`, baseName);
+                        if (newFileName !== null) { // User didn't cancel
+                          await renameImage(ch, path, oldFileName, newFileName); // Use ch here
+                        }
+                      };
+  
+                      // Add event listener for delete button
+                      const deleteButton = card.querySelector(`button[data-path="${path}"][title="Bild löschen"]`); // Select delete button specifically
+                      deleteButton.onclick = async (e) => {
+                        e.stopPropagation(); // Prevent the card's onclick from firing
+                        if (confirm(`Soll das Bild "${f.name}" wirklich gelöscht werden?`)) {
+                          await deleteImage(ch, path); // Use ch here
+                        }
+                      };
+            
+                      gallery.appendChild(card);    });
+        }
+  
+        async function renderAuthed(session) {
+          if (!session) {
+            // show login
+            loginView.classList.remove('hidden-element');
+            appView.hidden = true;
+            topbarActions.hidden = true;
+            return;
+          }
+  
+          // show app
+          loginView.classList.add('hidden-element');
+          appView.hidden = false;
+          topbarActions.hidden = false;
+  
+          userEmailEl.textContent = session.user.email || "angemeldet";
+  
+          // Moved obsUrlEl.textContent update here
+          obsUrlEl.textContent = overlayUrl(channel);
+  
+          try {
+            await ensureChannelRow(channel);
+            await loadGallery(channel);
+          } catch (e) {
+            toast(appToast, `Setup-Fehler: ${e.message || e}`, "err");
+          }
+        }
+  
+        // --- Auth actions ---
+        loginBtn.onclick = async () => {
+          const email = emailEl.value.trim();
+          const password = passwordEl.value;
+          if (!email || !password) return toast(loginToast, "Bitte E-Mail + Passwort ausfüllen.", "warn");
+  
+          const { data, error } = await supabaseClient.auth.signInWithPassword({ email, password });
+          if (error) return toast(loginToast, error.message, "err");
+  
+          toast(loginToast, "Eingeloggt ✅", "ok");
+          await renderAuthed(data.session);
+        };
+  
+        signupBtn.onclick = async () => {
+          const email = emailEl.value.trim();
+          const password = passwordEl.value;
+          if (!email || !password) return toast(loginToast, "Bitte E-Mail + Passwort ausfüllen.", "warn");
+  
+          const { data, error } = await supabaseClient.auth.signUp({ email, password });
+          if (error) return toast(loginToast, error.message, "err");
+  
+          toast(loginToast, "Account erstellt ✅ (ggf. E-Mail bestätigen)", "ok");
+        };
+  
+        logoutBtn.onclick = async () => {
+          await supabaseClient.auth.signOut();
+          await renderAuthed(null);
+        };
+  
+        // --- App actions ---
+        refreshBtn.onclick = async () => {
+          try {
+            await loadGallery(channel);
+            toast(appToast, "Aktualisiert ✅", "ok");
+          } catch (e) {
+            toast(appToast, `Fehler: ${e.message || e}`, "err");
+          }
+        };
+  
+        uploadBtn.onclick = async () => {
+          // channel is now a global const
+          const filesToUpload = fileInput.files;
+          if (filesToUpload.length === 0) {
+            return toast(appToast, "Bitte Bilder zum Hochladen auswählen.", "warn");
+          }
+  
+          let firstUploadedPath = null; // To potentially set the first uploaded image as active later
+          let uploadSuccessCount = 0;
+  
+          for (let i = 0; i < filesToUpload.length; i++) {
+            const file = filesToUpload[i];
+            toast(appToast, `Bild ${i + 1}/${filesToUpload.length}: "${file.name}" wird skaliert...`, "info");
+  
+            // Resize image to 1920x1080 before upload
+            let resizedFile;
+            try {
+              resizedFile = await resizeImage(file, 1920, 1080);
+            } catch (e) {
+              toast(appToast, `Fehler beim Skalieren von "${file.name}": ${e.message || e}`, "err");
+              continue; // Skip to next file
+            }
+  
+            // Soft limit (browser side)
+            if (resizedFile.size > 5 * 1024 * 1024) {
+              toast(appToast, `Datei "${file.name}" ist zu groß nach Skalierung (empfohlen max. 5MB).`, "warn");
+              continue; // Skip to next file
+            }
+  
+            try {
+              await ensureChannelRow(channel);
+              const path = await uploadFile(channel, resizedFile, file.name);
+              if (!firstUploadedPath) {
+                  firstUploadedPath = path; // Keep track of the first uploaded image
+              }
+              uploadSuccessCount++;
+              toast(appToast, `Bild "${file.name}" hochgeladen ✅`, "ok");
+            } catch (e) {
+              toast(appToast, `Upload-Fehler für "${file.name}": ${e.message || e}`, "err");
+            }
+          }
+  
+          fileInput.value = ""; // Clear file input
+          await loadGallery(channel); // Refresh gallery
+  
+          if (uploadSuccessCount > 0) {
+              toast(appToast, `${uploadSuccessCount} Bild(er) erfolgreich hochgeladen ✅`, "ok");
+          } else {
+              toast(appToast, "Keine Bilder erfolgreich hochgeladen.", "warn");
+          }
+        };
+  
+        clearBtn.onclick = async () => {
+          // channel is now a global const
+          try {
+            await ensureChannelRow(channel);
+            await setActive(channel, null);
+            toast(appToast, "Aktives Bild ausgeblendet ✅", "ok");
+            await loadGallery(channel);
+          } catch (e) {
+            toast(appToast, `Fehler: ${e.message || e}`, "err");
+          }
+        };</script>
 </body>
 </html>
